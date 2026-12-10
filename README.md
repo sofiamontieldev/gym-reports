@@ -2,7 +2,7 @@
 
 Gym Reports is a Java 21 and Spring Boot 3.4.0 microservice. It receives trainer
 workload events from ActiveMQ, stores monthly duration summaries in MongoDB and
-provides those summaries through a REST API.
+provides those summaries over JMS in the integrated topology.
 
 ## Responsibilities
 
@@ -10,7 +10,7 @@ provides those summaries through a REST API.
 - Maintain one MongoDB summary document per trainer.
 - Aggregate duration in minutes by calendar year and month.
 - Ignore duplicate deliveries using `eventId`.
-- Expose trainer workload reports over HTTP.
+- Answer workload queries over JMS and expose HTTP in standalone mode.
 - Publish Actuator health and Prometheus metrics.
 
 The event contract is documented in [`docs/contracts/trainer-workload-v1.md`](docs/contracts/trainer-workload-v1.md).
@@ -25,66 +25,18 @@ For the complete platform:
 For building or running this service directly from its source code:
 
 - Java 21.
-- Docker Desktop for the MongoDB integration test.
+- Docker Desktop and the sibling CRM checkout for the ActiveMQ and MongoDB integration tests.
 
 You do not need to install Maven separately. This repository includes the Maven
 Wrapper (`mvnw` and `mvnw.cmd`).
 
-## Quick start: complete platform
+## Quick start
 
-The easiest way to review this service is to run the complete platform. The
-`compose.yaml` file is stored in the sibling `gym-crm` repository because it
-starts both applications and their infrastructure.
+From the sibling `gym-crm` checkout, configure `.env` as described in its messaging operations guide and run:
 
-Keep the repositories in this structure:
+    docker compose up --build -d --wait --scale reports=2 main
 
-```text
-epam-sp/
-|-- gym-crm/
-`-- gym-reports/
-```
-
-Open PowerShell in the `gym-crm` folder and run:
-
-```powershell
-Copy-Item .env.example .env
-docker compose config --quiet
-docker compose up --build -d
-docker compose ps
-```
-
-Copy `.env.example` only the first time. If `.env` already exists, keep the
-current file and continue with the remaining commands.
-
-The first execution can take several minutes while Docker downloads images and
-builds the two Java applications. The output of `docker compose ps` must list
-`main`, `reports`, `mysql`, `mongodb` and `activemq`. Main, Reports, MySQL and
-MongoDB should report a `healthy` state. ActiveMQ normally reports `Up`.
-
-Verify the two applications:
-
-```powershell
-curl.exe http://localhost:8080/actuator/health
-curl.exe http://localhost:8081/actuator/health
-```
-
-Both responses should contain `"status":"UP"`.
-
-The Reports API is available at `http://localhost:8081`. To review messages
-processed by this service, run from `gym-crm`:
-
-```powershell
-docker compose logs --tail 50 reports
-```
-
-Stop the platform without deleting its database data:
-
-```powershell
-docker compose down
-```
-
-Do not use `docker compose down -v` unless you intentionally want to delete the
-MySQL and MongoDB data.
+Both consumers share MongoDB and retry optimistic locking conflicts on the same trainer document. Register training and query monthly totals through the authenticated CRM API. The broker carries both the events and correlated queries. The business HTTP endpoint is available when Reports runs independently with MongoDB. See the [Reports v1 contract](docs/contracts/trainer-workload-v1.md) and [query contract](docs/contracts/reports-query.md).
 
 ## Build and test
 
@@ -100,9 +52,7 @@ On Linux or macOS:
 ./mvnw clean verify
 ```
 
-The command compiles the project, runs all tests and creates the application JAR
-inside `target/`. The MongoDB integration test starts a temporary MongoDB
-container when Docker is available. It is skipped when Docker is unavailable.
+The command builds the JAR and runs the Surefire unit tests and Failsafe integration tests. Failsafe starts temporary ActiveMQ Classic and MongoDB containers. JaCoCo measures the unit tests and enforces 80 percent line coverage. Run `clean test jacoco:report` with the Maven Wrapper to check unit coverage without Docker.
 
 ## Configuration profiles
 
@@ -180,7 +130,7 @@ mongodb://gymroot:<password>@mongodb:27017/gym_reports?authSource=admin
 tcp://activemq:61616
 ```
 
-## REST API
+## Standalone REST API
 
 The workload API is available when MongoDB integration is enabled, normally
 through the `docker` profile. This service does not create workload data through
@@ -319,6 +269,5 @@ service again.
 ## MVP limitations
 
 - Processed event identifiers are retained inside each trainer document without expiration.
-- Only one JMS consumer is configured to avoid concurrent updates to the same document.
 - The endpoint has no service-to-service authentication in the local academic environment.
 - CSV generation and AWS services are outside the containerization scope.
