@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DataMongoTest(properties = "spring.data.mongodb.auto-index-creation=true")
 @ActiveProfiles("integration-test")
-@Testcontainers(disabledWithoutDocker = true)
+@Testcontainers
 class TrainingDurationSummaryRepositoryIntegrationTest {
 
     @Container

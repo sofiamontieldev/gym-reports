@@ -92,8 +92,6 @@ class TrainingDurationSummaryServiceTest {
     @Test
     void rejectsInvalidTrainingEvent() {
         TrainerWorkloadEvent event = trainingEvent(UUID.randomUUID(), 0);
-        when(repository.findByTrainerUsername("juan.perez"))
-                .thenReturn(Optional.empty());
 
         assertThrows(IllegalArgumentException.class, () -> service.process(event));
         verify(repository, never()).save(org.mockito.ArgumentMatchers.any());
@@ -107,6 +105,24 @@ class TrainingDurationSummaryServiceTest {
         assertThrows(
                 com.epam.gymreports.exception.ReportNotFoundException.class,
                 () -> service.findByUsername("missing.trainer"));
+    }
+
+    @Test
+    void rereadsJuanSummaryAfterAMongoVersionConflict() {
+        var event = trainingEvent(UUID.randomUUID(), 45);
+        var prior = new TrainingDurationSummary("juan.perez", "Juan", "Perez", TrainerStatus.ACTIVE);
+        var current = new TrainingDurationSummary("juan.perez", "Juan", "Perez", TrainerStatus.INACTIVE);
+        current.applyProfile("Juan", "Perez", TrainerStatus.INACTIVE, 3L);
+        current.addTraining(event.trainingDate(), 120);
+        when(repository.findByTrainerUsername("juan.perez"))
+                .thenReturn(Optional.of(prior), Optional.of(current));
+        when(repository.save(prior)).thenThrow(new org.springframework.dao.OptimisticLockingFailureException("stale"));
+
+        service.process(event);
+
+        verify(repository).save(current);
+        assertEquals(165, current.getYears().getFirst().getMonths().getFirst().getTrainingDurationSummary());
+        assertEquals(TrainerStatus.INACTIVE, current.getTrainerStatus());
     }
 
     private static TrainerWorkloadEvent trainingEvent(

@@ -13,5 +13,13 @@ public record TrainerWorkloadEvent(
         String trainerLastName,
         TrainerStatus trainerStatus,
         LocalDate trainingDate,
-        Integer trainingDuration) {
+        Integer trainingDuration,
+        Long profileRevision) {
+
+    public TrainerWorkloadEvent(UUID eventId, EventType eventType, String trainerUsername,
+                                String trainerFirstName, String trainerLastName, TrainerStatus trainerStatus,
+                                LocalDate trainingDate, Integer trainingDuration) {
+        this(eventId, eventType, trainerUsername, trainerFirstName, trainerLastName,
+                trainerStatus, trainingDate, trainingDuration, null);
+    }
 }

@@ -3,8 +3,9 @@ package com.epam.gymreports.api;
 import com.epam.gymreports.domain.TrainerStatus;
 import com.epam.gymreports.domain.TrainingDurationSummary;
 import com.epam.gymreports.exception.GlobalExceptionHandler;
-import com.epam.gymreports.exception.ReportNotFoundException;
 import com.epam.gymreports.service.TrainingDurationSummaryService;
+import com.epam.gymreports.repository.TrainingDurationSummaryRepository;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
@@ -20,12 +21,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class TrainerWorkloadControllerTest {
 
-    private TrainingDurationSummaryService service;
+    private TrainingDurationSummaryRepository repository;
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
-        service = mock(TrainingDurationSummaryService.class);
+        repository = mock(TrainingDurationSummaryRepository.class);
+        var service = new TrainingDurationSummaryService(repository);
         mockMvc = MockMvcBuilders
                 .standaloneSetup(new TrainerWorkloadController(service))
                 .setControllerAdvice(new GlobalExceptionHandler())
@@ -38,7 +40,7 @@ class TrainerWorkloadControllerTest {
                 "juan.perez", "Juan", "Perez", TrainerStatus.ACTIVE);
         summary.addTraining(LocalDate.of(2026, 10, 20), 60);
         summary.addTraining(LocalDate.of(2026, 11, 20), 30);
-        when(service.findByUsername("juan.perez")).thenReturn(summary);
+        when(repository.findByTrainerUsername("juan.perez")).thenReturn(Optional.of(summary));
 
         mockMvc.perform(get(
                         "/api/v1/reports/trainers/juan.perez/workload")
@@ -58,17 +60,38 @@ class TrainerWorkloadControllerTest {
                         .param("month", "10"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.detail")
-                        .value("year is required when month is provided"));
+                        .value("Provide a year when filtering by month."))
+                .andExpect(jsonPath("$.errors[0].field").value("year"))
+                .andExpect(jsonPath("$.errors[0].code").value("RequiredWithMonth"))
+                .andExpect(jsonPath("$.errors[0].message").value("year is required when month is present."));
+    }
+
+    @Test
+    void identifiesJuanInvalidMonthWithoutExposingRejectedInput() throws Exception {
+        String path = "/api/v1/reports/trainers/juan.perez/workload";
+        mockMvc.perform(get(path).param("year", "2026").param("month", "13"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("Choose a month between 1 and 12."))
+                .andExpect(jsonPath("$.errors[0].field").value("month"))
+                .andExpect(jsonPath("$.errors[0].code").value("Max"))
+                .andExpect(jsonPath("$.errors[0].message").value("month exceeds the allowed maximum."));
+
+        mockMvc.perform(get(path).param("month", "private.fixture.value"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("month"))
+                .andExpect(jsonPath("$.errors[0].code").value("TypeMismatch"))
+                .andExpect(jsonPath("$.errors[0].message").value("month could not be converted to its declared type."))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private.fixture.value"))));
     }
 
     @Test
     void returnsNotFoundForUnknownTrainer() throws Exception {
-        when(service.findByUsername("missing.trainer"))
-                .thenThrow(new ReportNotFoundException(
-                        "No workload report exists for trainer: missing.trainer"));
+        when(repository.findByTrainerUsername("luz.castro")).thenReturn(Optional.empty());
 
         mockMvc.perform(get(
-                        "/api/v1/reports/trainers/missing.trainer/workload"))
-                .andExpect(status().isNotFound());
+                        "/api/v1/reports/trainers/luz.castro/workload"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.detail").value("No workload report was found for this trainer."));
     }
 }

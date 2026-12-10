@@ -1,7 +1,14 @@
 package com.epam.gymreports.service;
 
 import com.epam.gymreports.domain.TrainingDurationSummary;
+import com.epam.gymreports.api.TrainerWorkloadResponse;
+import com.epam.gymreports.api.TrainerWorkloadResponse.WorkloadPeriodResponse;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.OptimisticLockingFailureException;
+
+import java.util.Comparator;
 import com.epam.gymreports.exception.ReportNotFoundException;
+import com.epam.gymreports.exception.ReportYearRequiredException;
 import com.epam.gymreports.messaging.EventType;
 import com.epam.gymreports.messaging.TrainerWorkloadEvent;
 import com.epam.gymreports.repository.TrainingDurationSummaryRepository;
@@ -28,7 +35,20 @@ public class TrainingDurationSummaryService {
     }
 
     public void process(TrainerWorkloadEvent event) {
-        validateCommonFields(event);
+        validateEvent(event);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                apply(event);
+                return;
+            } catch (DuplicateKeyException | OptimisticLockingFailureException exception) {
+                if (attempt == 3) {
+                    throw exception;
+                }
+            }
+        }
+    }
+
+    private void apply(TrainerWorkloadEvent event) {
 
         TrainingDurationSummary summary = repository
                 .findByTrainerUsername(event.trainerUsername())
@@ -40,20 +60,16 @@ public class TrainingDurationSummaryService {
 
         if (summary.hasProcessed(event.eventId())) {
             log.info(
-                    "Ignoring duplicate event {} for trainer {}",
-                    event.eventId(),
-                    event.trainerUsername());
+                    "Reports eventId={} result=duplicate", event.eventId());
             return;
         }
 
-        summary.updateTrainer(
-                event.trainerUsername(),
+        summary.applyProfile(
                 event.trainerFirstName(),
                 event.trainerLastName(),
-                event.trainerStatus());
+                event.trainerStatus(), event.profileRevision());
 
         if (event.eventType() == EventType.TRAINING_ADDED) {
-            validateTrainingAdded(event);
 
             summary.addTraining(
                     event.trainingDate(),
@@ -63,26 +79,39 @@ public class TrainingDurationSummaryService {
         summary.markProcessed(event.eventId());
         repository.save(summary);
 
-        log.info(
-                "Processed event {} of type {} for trainer {}",
-                event.eventId(),
-                event.eventType(),
-                event.trainerUsername());
+        log.info("Reports eventId={} type={} result=processed", event.eventId(), event.eventType());
+    }
+
+    public TrainerWorkloadResponse report(String username, Integer year, Integer month) {
+        if (month != null && year == null) {
+            throw new ReportYearRequiredException();
+        }
+        var summary = findByUsername(username);
+        var periods = summary.getYears().stream()
+                .filter(existingYear -> year == null || existingYear.getYear() == year)
+                .flatMap(existingYear -> existingYear.getMonths().stream()
+                        .filter(existingMonth -> month == null || existingMonth.getMonth() == month)
+                        .map(existingMonth -> new WorkloadPeriodResponse(existingYear.getYear(),
+                                existingMonth.getMonth(), existingMonth.getTrainingDurationSummary())))
+                .sorted(Comparator.comparingInt(WorkloadPeriodResponse::year)
+                        .thenComparingInt(WorkloadPeriodResponse::month))
+                .toList();
+        return new TrainerWorkloadResponse(summary.getTrainerUsername(), summary.getTrainerFirstName(),
+                summary.getTrainerLastName(), summary.getTrainerStatus(), "MINUTES", periods);
     }
 
     public TrainingDurationSummary findByUsername(String username) {
         if (username == null || username.isBlank()) {
             throw new IllegalArgumentException(
-                    "trainerUsername must not be blank");
+                    "Enter a trainer username.");
         }
 
         return repository.findByTrainerUsername(username)
                 .orElseThrow(() -> new ReportNotFoundException(
-                        "No workload report exists for trainer: "
-                                + username));
+                        "No workload report was found for this trainer."));
     }
 
-    private static void validateCommonFields(
+    public static void validateEvent(
             TrainerWorkloadEvent event) {
 
         if (event == null) {
@@ -104,6 +133,12 @@ public class TrainingDurationSummaryService {
         requireText(event.trainerFirstName(), "trainerFirstName");
         requireText(event.trainerLastName(), "trainerLastName");
 
+        if (event.profileRevision() != null && event.profileRevision() < 0) {
+            throw new IllegalArgumentException("profileRevision must be nonnegative");
+        }
+        if (event.eventType() == EventType.TRAINING_ADDED) {
+            validateTrainingAdded(event);
+        }
         if (event.trainerStatus() == null) {
             throw new IllegalArgumentException(
                     "trainerStatus must not be null");

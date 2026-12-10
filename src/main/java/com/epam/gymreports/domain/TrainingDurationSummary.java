@@ -1,6 +1,7 @@
 package com.epam.gymreports.domain;
 
 import org.springframework.data.annotation.Id;
+import org.springframework.data.annotation.Version;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
@@ -18,6 +19,11 @@ public class TrainingDurationSummary {
 
     @Id
     private String id;
+
+    @Version
+    private Long version;
+
+    private Long profileRevision;
 
     @Indexed(name = "uk_trainer_username", unique = true)
     private String trainerUsername;
@@ -74,6 +80,13 @@ public class TrainingDurationSummary {
 
         this.trainerStatus = trainerStatus;
         this.updatedAt = Instant.now();
+    }
+
+    public void applyProfile(String firstName, String lastName, TrainerStatus status, Long revision) {
+        if (profileRevision == null || (revision != null && revision > profileRevision)) {
+            updateTrainer(trainerUsername, firstName, lastName, status);
+            profileRevision = revision;
+        }
     }
 
     public void addTraining(LocalDate trainingDate, int duration) {
