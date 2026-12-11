@@ -1,7 +1,10 @@
 package com.epam.gymreports.domain;
 
+import com.epam.gymreports.exception.WorkloadEventConflictException;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Version;
+import org.springframework.data.convert.ValueConverter;
+import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
@@ -9,12 +12,14 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 @Document(collection = "trainings_duration_summary")
+@CompoundIndex(name = "ix_trainer_name", def = "{'trainerFirstName': 1, 'trainerLastName': 1}")
 public class TrainingDurationSummary {
 
     @Id
@@ -30,15 +35,13 @@ public class TrainingDurationSummary {
 
     private String trainerFirstName;
     private String trainerLastName;
+    @ValueConverter(TrainerStatusBsonConverter.class)
     private TrainerStatus trainerStatus;
 
     private List<YearSummary> years = new ArrayList<>();
-
-    /*
-     * Se guarda como String para evitar problemas de representación
-     * binaria de UUID entre diferentes clientes de MongoDB.
-     */
-    private Set<String> processedEventIds = new HashSet<>();
+    private Map<String, TrainingContribution> trainings = new HashMap<>();
+    private Map<String, String> processedEvents = new HashMap<>();
+    private Set<String> processedEventIds; // Legacy v1 operations lack a verifiable fingerprint.
 
     private Instant updatedAt;
 
@@ -52,22 +55,15 @@ public class TrainingDurationSummary {
             String trainerLastName,
             TrainerStatus trainerStatus) {
 
-        updateTrainer(
-                trainerUsername,
-                trainerFirstName,
-                trainerLastName,
-                trainerStatus);
-        this.updatedAt = Instant.now();
+        this.trainerUsername = requireText(trainerUsername, "trainerUsername");
+        updateTrainer(trainerFirstName, trainerLastName, trainerStatus);
     }
 
-    public void updateTrainer(
-            String trainerUsername,
+    private void updateTrainer(
             String trainerFirstName,
             String trainerLastName,
             TrainerStatus trainerStatus) {
 
-        this.trainerUsername = requireText(
-                trainerUsername, "trainerUsername");
         this.trainerFirstName = requireText(
                 trainerFirstName, "trainerFirstName");
         this.trainerLastName = requireText(
@@ -82,14 +78,17 @@ public class TrainingDurationSummary {
         this.updatedAt = Instant.now();
     }
 
-    public void applyProfile(String firstName, String lastName, TrainerStatus status, Long revision) {
-        if (profileRevision == null || (revision != null && revision > profileRevision)) {
-            updateTrainer(trainerUsername, firstName, lastName, status);
+    public void applyProfile(String firstName, String lastName, TrainerStatus status, long revision) {
+        if (profileRevision == null || revision > profileRevision) {
+            updateTrainer(firstName, lastName, status);
             profileRevision = revision;
+        } else if (revision == profileRevision && (!trainerFirstName.equals(firstName)
+                || !trainerLastName.equals(lastName) || trainerStatus != status)) {
+            throw new WorkloadEventConflictException("Profile revision already used for a different profile");
         }
     }
 
-    public void addTraining(LocalDate trainingDate, int duration) {
+    public void applyTraining(long trainingId, LocalDate trainingDate, int duration, boolean cancelled) {
         if (trainingDate == null) {
             throw new IllegalArgumentException(
                     "trainingDate must not be null");
@@ -100,8 +99,24 @@ public class TrainingDurationSummary {
                     "trainingDuration must be greater than zero");
         }
 
-        ensureYears();
+        String key = Long.toString(trainingId);
+        String date = trainingDate.toString();
+        TrainingContribution existing = trainings.get(key);
+        if (existing == null) {
+            if (!cancelled) {
+                adjustDuration(trainingDate, duration);
+            }
+            trainings.put(key, new TrainingContribution(date, duration, cancelled));
+        } else if (!existing.date().equals(date) || existing.minutes() != duration) {
+            throw new WorkloadEventConflictException("Training already recorded with a different date or duration");
+        } else if (cancelled && !existing.cancelled()) {
+            adjustDuration(trainingDate, -existing.minutes());
+            trainings.put(key, new TrainingContribution(existing.date(), existing.minutes(), true));
+        }
+    }
 
+    private void adjustDuration(LocalDate trainingDate, int change) {
+        ensureYears();
         YearSummary yearSummary = years.stream()
                 .filter(existing ->
                         existing.getYear() == trainingDate.getYear())
@@ -113,40 +128,53 @@ public class TrainingDurationSummary {
                     return created;
                 });
 
-        yearSummary.addDuration(
-                trainingDate.getMonthValue(),
-                duration);
+        yearSummary.adjustDuration(trainingDate.getMonthValue(), change);
 
         years.sort(Comparator.comparingInt(YearSummary::getYear));
         updatedAt = Instant.now();
     }
 
-    public boolean hasProcessed(UUID eventId) {
-        ensureProcessedEventIds();
-        return eventId != null
-                && processedEventIds.contains(eventId.toString());
+    public boolean hasProcessed(UUID eventId, String fingerprint) {
+        String key = eventId.toString();
+        if (processedEventIds != null && processedEventIds.contains(key)) {
+            throw new WorkloadEventConflictException("Operation ID already used by a legacy event");
+        }
+        String existing = processedEvents.get(key);
+        if (existing != null && !existing.equals(fingerprint)) {
+            throw new WorkloadEventConflictException("Operation ID already used for a different event");
+        }
+        return existing != null;
     }
 
-    public void markProcessed(UUID eventId) {
-        if (eventId == null) {
-            throw new IllegalArgumentException(
-                    "eventId must not be null");
-        }
-
-        ensureProcessedEventIds();
-        processedEventIds.add(eventId.toString());
+    public void markProcessed(UUID eventId, String fingerprint) {
+        processedEvents.put(eventId.toString(), fingerprint);
         updatedAt = Instant.now();
+    }
+
+    public void resetForSnapshot(String firstName, String lastName, TrainerStatus status, long revision) {
+        updateTrainer(firstName, lastName, status);
+        profileRevision = revision;
+        years = new ArrayList<>();
+        trainings = new HashMap<>();
+        processedEvents = new HashMap<>();
+        processedEventIds = null;
+    }
+
+    public Set<String> snapshotTrainingIds() {
+        return Set.copyOf(trainings.keySet());
+    }
+
+    public Map<String, String> previousOperations() {
+        Map<String, String> operations = new HashMap<>(processedEvents);
+        if (processedEventIds != null) {
+            processedEventIds.forEach(id -> operations.put(id, "legacy"));
+        }
+        return operations;
     }
 
     private void ensureYears() {
         if (years == null) {
             years = new ArrayList<>();
-        }
-    }
-
-    private void ensureProcessedEventIds() {
-        if (processedEventIds == null) {
-            processedEventIds = new HashSet<>();
         }
     }
 
@@ -185,5 +213,8 @@ public class TrainingDurationSummary {
 
     public Instant getUpdatedAt() {
         return updatedAt;
+    }
+
+    private record TrainingContribution(String date, int minutes, boolean cancelled) {
     }
 }

@@ -16,7 +16,7 @@ public class YearSummary {
         this.year = year;
     }
 
-    public void addDuration(int month, int duration) {
+    void adjustDuration(int month, int change) {
         ensureMonths();
 
         MonthSummary monthSummary = months.stream()
@@ -28,7 +28,7 @@ public class YearSummary {
                     return created;
                 });
 
-        monthSummary.addDuration(duration);
+        monthSummary.adjustDuration(change);
         months.sort(Comparator.comparingInt(MonthSummary::getMonth));
     }
 

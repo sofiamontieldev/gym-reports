@@ -3,7 +3,7 @@ package com.epam.gymreports.domain;
 public class MonthSummary {
 
     private int month;
-    private int trainingDurationSummary;
+    private long trainingDurationSummary;
 
     protected MonthSummary() {
     }
@@ -15,20 +15,19 @@ public class MonthSummary {
         this.month = month;
     }
 
-    public void addDuration(int duration) {
-        if (duration <= 0) {
-            throw new IllegalArgumentException(
-                    "trainingDuration must be greater than zero");
+    void adjustDuration(int change) {
+        long total = Math.addExact(trainingDurationSummary, change);
+        if (total < 0) {
+            throw new IllegalStateException("Monthly total cannot be negative");
         }
-
-        trainingDurationSummary = Math.addExact(trainingDurationSummary, duration);
+        trainingDurationSummary = total;
     }
 
     public int getMonth() {
         return month;
     }
 
-    public int getTrainingDurationSummary() {
+    public long getTrainingDurationSummary() {
         return trainingDurationSummary;
     }
 }

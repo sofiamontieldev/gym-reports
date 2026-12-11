@@ -27,7 +27,7 @@ class TrainerWorkloadControllerTest {
     @BeforeEach
     void setUp() {
         repository = mock(TrainingDurationSummaryRepository.class);
-        var service = new TrainingDurationSummaryService(repository);
+        var service = new TrainingDurationSummaryService(repository, null, null);
         mockMvc = MockMvcBuilders
                 .standaloneSetup(new TrainerWorkloadController(service))
                 .setControllerAdvice(new GlobalExceptionHandler())
@@ -38,8 +38,8 @@ class TrainerWorkloadControllerTest {
     void returnsFilteredMonthlyWorkload() throws Exception {
         TrainingDurationSummary summary = new TrainingDurationSummary(
                 "juan.perez", "Juan", "Perez", TrainerStatus.ACTIVE);
-        summary.addTraining(LocalDate.of(2026, 10, 20), 60);
-        summary.addTraining(LocalDate.of(2026, 11, 20), 30);
+        summary.applyTraining(1, LocalDate.of(2026, 10, 20), 60, false);
+        summary.applyTraining(2, LocalDate.of(2026, 11, 20), 30, false);
         when(repository.findByTrainerUsername("juan.perez")).thenReturn(Optional.of(summary));
 
         mockMvc.perform(get(
@@ -49,8 +49,10 @@ class TrainerWorkloadControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.trainerUsername").value("juan.perez"))
                 .andExpect(jsonPath("$.unit").value("MINUTES"))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
                 .andExpect(jsonPath("$.periods.length()").value(1))
-                .andExpect(jsonPath("$.periods[0].trainingDuration").value(60));
+                .andExpect(jsonPath("$.periods[0].trainingDuration").value(60))
+                .andExpect(jsonPath("$.periods[0].trainingHours").value(1.0));
     }
 
     @Test
