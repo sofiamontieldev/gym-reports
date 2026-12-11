@@ -3,19 +3,20 @@ package com.epam.gymreports.messaging;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.springframework.jms.core.JmsTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
 
 import java.nio.file.Path;
 
-final class ClassicBroker {
+public final class ClassicBroker {
 
     static final String PASSWORD = "local-test-fixture";
 
     private ClassicBroker() {
     }
 
-    static GenericContainer<?> container() {
+    public static GenericContainer<?> container() {
         return new GenericContainer<>("apache/activemq-classic:6.2.0")
                 .withCopyFileToContainer(MountableFile.forHostPath(Path.of("../gym-crm/docker/activemq/activemq.xml").toAbsolutePath()),
                         "/opt/apache-activemq/conf/activemq.xml")
@@ -33,7 +34,13 @@ final class ClassicBroker {
                 + "&jms.redeliveryPolicy.redeliveryDelay=300&jms.prefetchPolicy.queuePrefetch=1";
     }
 
-    static JmsTemplate operator(GenericContainer<?> broker) {
+    public static void registerReportsProperties(DynamicPropertyRegistry registry, GenericContainer<?> broker) {
+        registry.add("spring.activemq.broker-url", () -> url(broker));
+        registry.add("spring.activemq.user", () -> "reports");
+        registry.add("spring.activemq.password", () -> PASSWORD);
+    }
+
+    public static JmsTemplate operator(GenericContainer<?> broker) {
         var template = new JmsTemplate(new ActiveMQConnectionFactory("operator", PASSWORD, url(broker)));
         template.setReceiveTimeout(5000);
         return template;

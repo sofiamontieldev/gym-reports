@@ -54,9 +54,7 @@ class ReportsJmsIT {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("spring.data.mongodb.uri", MONGO::getReplicaSetUrl);
-        registry.add("spring.activemq.broker-url", () -> ClassicBroker.url(BROKER));
-        registry.add("spring.activemq.user", () -> "reports");
-        registry.add("spring.activemq.password", () -> ClassicBroker.PASSWORD);
+        ClassicBroker.registerReportsProperties(registry, BROKER);
     }
 
     @Test
@@ -73,10 +71,12 @@ class ReportsJmsIT {
 
         var repair = training(REPLAY_USERNAME, EventType.TRAINING_ADDED, 3, 3, 45);
         var malformed = training(REPLAY_USERNAME, EventType.TRAINING_ADDED, 4, 4, 99);
+        String privateMarker = "private-workload-fixture-" + malformed.eventId();
+        String malformedBody = "{\"privateNote\":\"" + privateMarker + "\",";
         ObjectNode invalid = json.valueToTree(repair);
         invalid.putNull("trainingDuration");
         send(jms, repair, json.writeValueAsString(invalid));
-        send(jms, malformed, "{");
+        send(jms, malformed, malformedBody);
         var left = jms.receive(DLQ);
         var right = jms.receive(DLQ);
         assertThat(left).isNotNull();
@@ -84,7 +84,7 @@ class ReportsJmsIT {
         assertThat(List.of(left.getStringProperty("failureReason"), right.getStringProperty("failureReason")))
                 .containsExactlyInAnyOrder("INVALID_FIELDS", "INVALID_JSON");
         var unreadable = "INVALID_JSON".equals(left.getStringProperty("failureReason")) ? left : right;
-        assertThat(((TextMessage) unreadable).getText()).isEqualTo("{");
+        assertThat(((TextMessage) unreadable).getText()).isEqualTo(malformedBody);
         assertThat(unreadable.getStringProperty("_type")).isEqualTo("trainer-workload-v2");
         assertThat(unreadable.getStringProperty("operationId")).isEqualTo(malformed.eventId().toString());
         assertThat(unreadable.getLongProperty("sequence")).isEqualTo(malformed.sequence());
@@ -111,8 +111,13 @@ class ReportsJmsIT {
         assertThat(report.path("body").path("periods").path(0).path("trainingHours").decimalValue())
                 .isEqualByComparingTo("2.75");
         assertThat(query(jms, REPLAY_USERNAME, ",\"year\":2025").path("body").path("periods").isEmpty()).isTrue();
-        assertThat(output.getAll()).contains("[tx:" + repair.transactionId() + "]", "INVALID_FIELDS", "INVALID_JSON")
-                .doesNotContain(REPLAY_USERNAME, "Ana Rojas", ClassicBroker.PASSWORD, "\"trainingDuration\"");
+        assertQuarantineLog(output, repair, "INVALID_FIELDS");
+        assertQuarantineLog(output, malformed, "INVALID_JSON");
+        String logs = output.getAll();
+        assertThat(List.of(REPLAY_USERNAME, "Ana Rojas", ClassicBroker.PASSWORD, "\"trainingDuration\"", privateMarker)
+                .stream().anyMatch(logs::contains))
+                .as("Reports logs omit broker credentials, trainer data and the private payload marker")
+                .isFalse();
     }
 
     @Test
@@ -148,6 +153,7 @@ class ReportsJmsIT {
         assertThat(rejected).isNotNull();
         assertThat(rejected.getStringProperty("failureReason")).isEqualTo("CONFLICT");
         assertThat(minutes(query(jms, CANCELLATION_USERNAME, ""))).isEqualTo(60);
+        assertQuarantineLog(output, conflict, "CONFLICT");
 
         send(jms, training(CANCELLATION_USERNAME, EventType.TRAINING_CANCELLED, 10, 17, 60));
         awaitMinutes(jms, CANCELLATION_USERNAME, 0);
@@ -194,6 +200,12 @@ class ReportsJmsIT {
         assertThat(response).isNotNull();
         assertThat(response.getJMSCorrelationID()).isEqualTo(correlation);
         return json.readTree(response.getText());
+    }
+
+    private static void assertQuarantineLog(CapturedOutput output, TrainerWorkloadEvent event, String reason) {
+        assertThat(output.getAll().lines()).anySatisfy(line ->
+                assertThat(line).contains(" WARN ", "[tx:" + event.transactionId() + "]",
+                        "operationId=" + event.eventId(), "result=quarantined", "reason=" + reason));
     }
 
     private static void awaitResult(CapturedOutput output, TrainerWorkloadEvent event, String result)
