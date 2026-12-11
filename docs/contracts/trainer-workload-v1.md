@@ -38,9 +38,9 @@ Passwords, addresses, dates of birth and trainee information must not be include
 {
   "eventId": "dd515481-70bc-4daf-88b0-8a930f9bef18",
   "eventType": "TRAINING_ADDED",
-  "trainerUsername": "john.smith",
-  "trainerFirstName": "John",
-  "trainerLastName": "Smith",
+  "trainerUsername": "ana.rojas",
+  "trainerFirstName": "Ana",
+  "trainerLastName": "Rojas",
   "trainerStatus": "ACTIVE",
   "trainingDate": "2026-10-20",
   "trainingDuration": 60
@@ -55,9 +55,9 @@ The consumer adds the duration to the matching trainer, calendar year and calend
 {
   "eventId": "6761fc8d-e698-46bc-a6dd-1ff85cd365e4",
   "eventType": "TRAINER_STATUS_CHANGED",
-  "trainerUsername": "john.smith",
-  "trainerFirstName": "John",
-  "trainerLastName": "Smith",
+  "trainerUsername": "ana.rojas",
+  "trainerFirstName": "Ana",
+  "trainerLastName": "Rojas",
   "trainerStatus": "INACTIVE",
   "trainingDate": null,
   "trainingDuration": null,

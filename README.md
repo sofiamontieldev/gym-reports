@@ -1,273 +1,99 @@
 # Gym Reports
 
-Gym Reports is a Java 21 and Spring Boot 3.4.0 microservice. It receives trainer
-workload events from ActiveMQ, stores monthly duration summaries in MongoDB and
-provides those summaries over JMS in the integrated topology.
+Gym Reports turns training events into monthly workload reports for trainers. Gym CRM owns the agenda in MySQL and exposes the authenticated API. Reports receives changes and queries through ActiveMQ Classic and keeps its own projection in MongoDB.
 
-## Responsibilities
+## What it does
 
-- Consume `TRAINING_ADDED` and `TRAINER_STATUS_CHANGED` events.
-- Maintain one MongoDB summary document per trainer.
-- Aggregate duration in minutes by calendar year and month.
-- Ignore duplicate deliveries using `eventId`.
-- Answer workload queries over JMS and expose HTTP in standalone mode.
-- Publish Actuator health and Prometheus metrics.
+- Adds training minutes, subtracts cancellations, and keeps the trainer profile current. It handles duplicate deliveries and cancellations that arrive before the corresponding training.
+- Checks operation and training IDs across trainers. Events that conflict with a stored identity go to the dead-letter queue.
+- Returns minutes and hours by trainer, with optional year and month filters.
+- Rebuilds the projection atomically from a CRM snapshot. An applied cutoff covers earlier events, and a retry of the same rebuild returns its original acknowledgement.
+- Stores one summary per trainer in `gym_reports.trainings_duration_summary`. Trainer status is a BSON boolean and monthly minutes are 64-bit integers. The unique index `uk_trainer_username` covers `trainerUsername`, and the compound index `ix_trainer_name` covers `trainerFirstName` followed by `trainerLastName`.
 
-The event contract is documented in [`docs/contracts/trainer-workload-v1.md`](docs/contracts/trainer-workload-v1.md).
+[Event and deduplication contract](docs/contracts/trainer-workload-v2.md) · [Query contract](docs/contracts/reports-query.md) · [Rebuild contract](docs/contracts/reports-rebuild.md)
 
-## Requirements
+## Prerequisites
 
-For the complete platform:
+- For the full platform, use Docker with Linux containers and a Compose installation that supports `up --wait`. The platform runs MySQL 8.4, MongoDB 8.0 as a single-node replica set, and ActiveMQ Classic 6.2.0.
+- Keep the corresponding Task NoSQL revisions of `gym-crm` and `gym-reports` in sibling directories. The CRM launcher prepares local credentials and ports. [Gym CRM repository](https://github.com/sofiamontieldev/gym-crm)
+- To build or run Reports from source, use JDK 21. The included Maven Wrapper selects Maven 3.10.0. The application uses Spring Boot 3.4.0.
 
-- Docker Desktop with the Docker engine running.
-- The `gym-crm` and `gym-reports` repositories in sibling folders.
+## Quick start with CRM
 
-For building or running this service directly from its source code:
-
-- Java 21.
-- Docker Desktop and the sibling CRM checkout for the ActiveMQ and MongoDB integration tests.
-
-You do not need to install Maven separately. This repository includes the Maven
-Wrapper (`mvnw` and `mvnw.cmd`).
-
-## Quick start
-
-From the sibling `gym-crm` checkout, configure `.env` as described in its messaging operations guide and run:
-
-    docker compose up --build -d --wait --scale reports=2 main
-
-Both consumers share MongoDB and retry optimistic locking conflicts on the same trainer document. Register training and query monthly totals through the authenticated CRM API. The broker carries both the events and correlated queries. The business HTTP endpoint is available when Reports runs independently with MongoDB. See the [Reports v1 contract](docs/contracts/trainer-workload-v1.md) and [query contract](docs/contracts/reports-query.md).
-
-## Build and test
-
-On Windows PowerShell:
+From the `gym-reports` root, switch to `gym-crm`. On Windows, the launcher creates `data/gym-postman-reports.env` on first use and starts two Reports replicas. The CRM health check should return `UP`.
 
 ```powershell
-.\mvnw.cmd clean verify
+Set-Location ../gym-crm
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\postman\Start-GymPostman.ps1
+Invoke-RestMethod http://127.0.0.1:28082/actuator/health
 ```
 
-On Linux or macOS:
+For direct Compose usage, work from `gym-crm`. Copy `.env.example` to `.env` on first setup and fill in the MySQL, MongoDB, and ActiveMQ credentials listed in the template. Set `GYM_JWT_SECRET` to a Base64-encoded secret of at least 32 bytes. For the rebuild workflow, set `WORKLOAD_REBUILD_KEY` to a secret of at least 32 characters. Direct Compose publishes CRM on port `8080` by default. [CRM startup instructions](https://github.com/sofiamontieldev/gym-crm/blob/master/docs/GUIA-ARRANQUE.md) · [Environment template](https://github.com/sofiamontieldev/gym-crm/blob/master/.env.example)
 
-```bash
-./mvnw clean verify
+```sh
+docker compose up --build -d --wait --scale gym-reports=2 gym-crm
+curl --fail http://127.0.0.1:8080/actuator/health
 ```
 
-The command builds the JAR and runs the Surefire unit tests and Failsafe integration tests. Failsafe starts temporary ActiveMQ Classic and MongoDB containers. JaCoCo measures the unit tests and enforces 80 percent line coverage. Run `clean test jacoco:report` with the Maven Wrapper to check unit coverage without Docker.
+## Try a workload report
 
-## Configuration profiles
+For the end-to-end regression, set `mode=reports` and `crm_base_url` to your CRM base URL in the Postman collection. Run folders `00 → 01 → 03 → 04 → 05B` in order. The total goes from **60 to 105 to 60 minutes** as the demo records two classes and deletes only the trainee with the 45-minute class. [Postman setup and Newman command](https://github.com/sofiamontieldev/gym-crm/blob/master/postman/pruebas-manuales-postman.md)
 
-| Profile | MongoDB | ActiveMQ | Intended use |
-|---|---:|---:|---|
-| `dev` | Disabled | Disabled | Independent execution and Docker SubTask 1 |
-| `test` | Disabled | Disabled | Spring context and unit tests |
-| `docker` | Enabled | Configurable | Integrated execution |
-
-`dev` is the default profile.
-
-## Run independently without integrations
+To query the API directly, sign in to CRM and use its access token. Supply the trainer username returned by CRM. This command queries October 2026, the month used in the Postman demo. Set the base URL to port `8080` if you used direct Compose. [Swagger UI with the Windows launcher](http://127.0.0.1:28082/swagger-ui/index.html) · [Swagger UI with direct Compose](http://127.0.0.1:8080/swagger-ui/index.html)
 
 ```powershell
-.\mvnw.cmd spring-boot:run
-```
-
-Verify:
-
-```powershell
-Invoke-RestMethod http://localhost:8081/actuator/health
-```
-
-The response should report `UP`. In this mode MongoDB and ActiveMQ are disabled,
-so the workload REST endpoint is not available. This mode only verifies that the
-application and its Docker image can start independently.
-
-## Run against a local MongoDB container
-
-Set the variables in the same PowerShell window used to start Maven:
-
-```powershell
-$env:SPRING_PROFILES_ACTIVE = "docker"
-$env:MONGODB_URI = "mongodb://gymroot:<password>@localhost:27018/gym_reports?authSource=admin"
-$env:GYM_INTEGRATIONS_ACTIVEMQ_ENABLED = "false"
-
-.\mvnw.cmd spring-boot:run
-```
-
-Do not commit real credentials. PowerShell environment variables apply only to the current terminal session.
-
-With MongoDB enabled, the workload endpoint is available. ActiveMQ remains
-disabled, so no new workload events will be received automatically.
-
-## Run with MongoDB and ActiveMQ
-
-Start MongoDB and ActiveMQ first, then configure:
-
-```powershell
-$env:SPRING_PROFILES_ACTIVE = "docker"
-$env:MONGODB_URI = "mongodb://gymroot:<password>@localhost:27018/gym_reports?authSource=admin"
-$env:GYM_INTEGRATIONS_ACTIVEMQ_ENABLED = "true"
-$env:ACTIVEMQ_BROKER_URL = "tcp://localhost:61616"
-$env:ACTIVEMQ_USER = "admin"
-$env:ACTIVEMQ_PASSWORD = "admin"
-
-.\mvnw.cmd spring-boot:run
-```
-
-## Environment variables
-
-| Variable | Required | Description |
-|---|---:|---|
-| `SPRING_PROFILES_ACTIVE` | Integrated mode | Use `docker` to enable infrastructure |
-| `MONGODB_URI` | Docker profile | Complete MongoDB connection URI |
-| `GYM_INTEGRATIONS_ACTIVEMQ_ENABLED` | No | Enables the JMS listener; defaults to `true` in Docker |
-| `ACTIVEMQ_BROKER_URL` | When JMS is enabled | ActiveMQ OpenWire URL |
-| `ACTIVEMQ_USER` | When JMS is enabled | Broker username |
-| `ACTIVEMQ_PASSWORD` | When JMS is enabled | Broker password |
-
-Inside Docker Compose, service names replace `localhost`, for example:
-
-```text
-mongodb://gymroot:<password>@mongodb:27017/gym_reports?authSource=admin
-tcp://activemq:61616
-```
-
-## Standalone REST API
-
-The workload API is available when MongoDB integration is enabled, normally
-through the `docker` profile. This service does not create workload data through
-HTTP; `gym-crm` publishes the events that create or update each summary.
-
-Return all available periods:
-
-```http
-GET /api/v1/reports/trainers/{trainerUsername}/workload
-```
-
-Filter by year:
-
-```http
-GET /api/v1/reports/trainers/john.smith/workload?year=2026
-```
-
-Filter by year and month:
-
-```http
-GET /api/v1/reports/trainers/john.smith/workload?year=2026&month=10
-```
-
-If `month` is supplied, `year` is required. Month must be between 1 and 12.
-
-Example response:
-
-```json
-{
-  "trainerUsername": "john.smith",
-  "firstName": "John",
-  "lastName": "Smith",
-  "status": "ACTIVE",
-  "unit": "MINUTES",
-  "periods": [
-    {
-      "year": 2026,
-      "month": 10,
-      "trainingDuration": 60
-    }
-  ]
+$crmBaseUrl = 'http://127.0.0.1:28082'
+$trainerUsername = Read-Host 'Trainer username'
+$accessToken = Read-Host 'CRM access token'
+Invoke-RestMethod -Uri "$crmBaseUrl/api/v1/reports/trainers/$trainerUsername/workload?year=2026&month=10" -Headers @{
+    Authorization = "Bearer $accessToken"
 }
 ```
 
-Response codes:
+Each period contains `trainingDuration` in minutes and `trainingHours` rounded to two decimals. A month filter requires a year. The first session appears after its event is processed. [Filters, response fields, and error codes](docs/contracts/reports-query.md)
 
-- `200`: report found
-- `400`: invalid filters or event data
-- `404`: trainer summary not found
-- `503`: MongoDB unavailable
+## Run Reports independently
 
-## Observability
+The default `dev` profile starts on port `8081` with MongoDB and ActiveMQ disabled. From the Reports root, run `.\mvnw.cmd spring-boot:run` on Windows or `sh ./mvnw spring-boot:run` on Linux or macOS. In a separate terminal, check that [Actuator health](http://127.0.0.1:8081/actuator/health) returns `UP`. The `dev` profile exposes Actuator and keeps the workload route disabled.
 
-The following endpoints are available without application credentials in this
-local academic project:
-
-```text
-GET /actuator/health
-GET /actuator/metrics
-GET /actuator/prometheus
-```
-
-## Docker image
-
-Build:
+For a local standalone HTTP query against existing data, start Reports from its repository root with the `docker` profile and a reachable MongoDB replica set. Provide a complete URI for the database holding the summaries, including credentials, `authSource`, and the replica set name. With the Windows launcher defaults, the host port is `27030` and the database is `gym_reports`. A local connection to the single published member can use `replicaSet=rs0&directConnection=true`. Use an account with read and write access to that database and permission to create collections and indexes.
 
 ```powershell
-docker build -t gym-reports:1.0 .
+# PowerShell 7
+$env:SPRING_PROFILES_ACTIVE = 'docker'
+$env:MONGODB_URI = Read-Host 'Full MongoDB connection URI' -MaskInput
+$env:GYM_REPORTS_HTTP_ENABLED = 'true'
+$env:GYM_INTEGRATIONS_ACTIVEMQ_ENABLED = 'false'
+.\mvnw.cmd spring-boot:run
 ```
 
-Run without integrations:
+Use `GET /api/v1/reports/trainers/{trainerUsername}/workload` on port `8081` with the same year and month filters. This standalone HTTP API is unauthenticated and intended for local use. Compose disables the Reports business HTTP route and routes client requests through CRM.
 
-```powershell
-docker run -d `
-  --name gym-reports-standalone `
-  -p 8081:8081 `
-  -e SPRING_PROFILES_ACTIVE=dev `
-  gym-reports:1.0
+## Build and test
+
+Run from the Reports root. `clean verify` packages the Spring Boot JAR, runs unit tests and integration tests, and checks at least 80% unit-test line coverage. Integration tests start temporary MongoDB and ActiveMQ containers and use the sibling CRM checkout's broker configuration.
+
+| Check | Windows PowerShell | Linux or macOS |
+| --- | --- | --- |
+| Unit tests and coverage report | `.\mvnw.cmd clean test jacoco:report` | `sh ./mvnw clean test jacoco:report` |
+| Build, integration tests, and coverage gate | `.\mvnw.cmd clean verify` | `sh ./mvnw clean verify` |
+
+The coverage report is at `target/site/jacoco/index.html`. Use the CRM Postman walkthrough above to verify the whole platform.
+
+## Operate and contribute
+
+The integrated stack builds Reports using this repository's [Dockerfile](Dockerfile). Compose checks `/actuator/health` inside each Reports replica. On the Reports HTTP port, Actuator also exposes `/actuator/metrics` and `/actuator/prometheus`.
+
+From the CRM root, inspect the logs for the default launcher project. For a direct Compose launch, use the same command without `--env-file` and `-p`.
+
+```sh
+docker compose --env-file data/gym-postman-reports.env -p gym-postman-reports logs --tail 100 gym-reports mongodb activemq
 ```
 
-Verify:
+Use the internal `transactionId` to match CRM and Reports logs. Use the operations guide for snapshot recovery, queue permissions, and replaying a verified dead-letter message. Keep database and broker credentials in local configuration. [Messaging operations](https://github.com/sofiamontieldev/gym-crm/blob/master/docs/messaging-operations.md)
 
-```powershell
-Invoke-RestMethod http://localhost:8081/actuator/health
-docker logs gym-reports-standalone
-docker exec -it gym-reports-standalone sh
-```
+- `src/main/java/com/epam/gymreports/` contains the API, JMS listeners, domain model, and MongoDB access.
+- `src/main/resources/` contains profile configuration.
+- `src/test/` contains unit and integration tests. `docs/contracts/` defines message and response behavior.
 
-Remove the standalone demonstration container when finished:
-
-```powershell
-docker rm -f gym-reports-standalone
-```
-
-## MongoDB document
-
-Database: `gym_reports`
-
-Collection: `trainings_duration_summary`
-
-`trainerUsername` has the unique index `uk_trainer_username`.
-
-One document stores the trainer identity, status and all available monthly
-totals. The unique index prevents two summary documents from being created for
-the same trainer.
-
-## Troubleshooting
-
-### Docker cannot connect to its API
-
-Start Docker Desktop and wait until its engine is running. Then verify that
-`docker version` shows both **Client** and **Server** sections.
-
-### The workload endpoint returns `404` in the `dev` profile
-
-This is expected. The `dev` profile starts Reports without MongoDB, so the
-workload endpoint is disabled. Use the complete Docker Compose platform or start
-the application with the `docker` profile and a valid `MONGODB_URI`.
-
-### Reports is unhealthy in Docker Compose
-
-From the `gym-crm` folder, check its logs:
-
-```powershell
-docker compose logs --tail 100 reports mongodb activemq
-```
-
-Confirm that MongoDB and ActiveMQ are running and that the values in `.env`
-match the credentials used to create the MongoDB volume.
-
-### Port 8081 is already in use
-
-Stop the application or container currently using port `8081`, then start the
-service again.
-
-## MVP limitations
-
-- Processed event identifiers are retained inside each trainer document without expiration.
-- The endpoint has no service-to-service authentication in the local academic environment.
-- CSV generation and AWS services are outside the containerization scope.
+When changing reporting behavior, update the relevant contract and tests together and run the full suite above.
