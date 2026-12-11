@@ -80,6 +80,8 @@ Run from the Reports root. `clean verify` packages the Spring Boot JAR, runs uni
 
 The coverage report is at `target/site/jacoco/index.html`. Use the CRM Postman walkthrough above to verify the whole platform.
 
+See the [Testing Guide](https://github.com/sofiamontieldev/gym-crm/blob/master/docs/testing.md) to run the Cucumber component tests for Reports with ActiveMQ and MongoDB or to test both services together.
+
 ## Operate and contribute
 
 The integrated stack builds Reports using this repository's [Dockerfile](Dockerfile). Compose checks `/actuator/health` inside each Reports replica. On the Reports HTTP port, Actuator also exposes `/actuator/metrics` and `/actuator/prometheus`.
@@ -94,6 +96,6 @@ Use the internal `transactionId` to match CRM and Reports logs. Use the operatio
 
 - `src/main/java/com/epam/gymreports/` contains the API, JMS listeners, domain model, and MongoDB access.
 - `src/main/resources/` contains profile configuration.
-- `src/test/` contains unit and integration tests. `docs/contracts/` defines message and response behavior.
+- `src/test/` contains unit, component and integration tests. `docs/contracts/` defines message and response behavior.
 
 When changing reporting behavior, update the relevant contract and tests together and run the full suite above.
